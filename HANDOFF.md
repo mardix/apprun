@@ -15,7 +15,7 @@ Build, deploy, scale and run web applications and background workers on privatel
 - One instance-wide administrator login with one password; no multi-user accounts, teams, roles or tenancy.
 - Two process types only: HTTP and Worker.
 - Manual replica scaling and health-aware routing; no Kubernetes, Docker Swarm, Redis, autoscaling or scale-to-zero required.
-- No separate metrics, scheduler, load-balancer or frontend service.
+- No separate metrics, scheduler, load-balancer or frontend service. Retain lightweight, persisted HTTP traffic analytics and worker execution/runtime reports; general host/container resource monitoring remains out of scope.
 - External reverse proxies are optional and independently managed.
 - Preserve useful upstream functionality where it does not conflict with this scope. Prefer a focused deployment platform over another general-purpose container administration or observability system.
 
@@ -33,6 +33,7 @@ Git repositories / webhooks
 | - Process and replica lifecycle reconciliation    |
 | - Persistent port allocator and HTTP gateway      |
 | - Worker engine and integrated scheduler          |
+| - HTTP traffic and worker reports                 |
 | - Domain / route discovery registry               |
 | - Local / remote server manager and templates     |
 | - SQLite persistence                              |
@@ -222,7 +223,39 @@ frontend/
 
 Embed the HTML into the Rust binary and serve it from the API server. Use semantic HTML, embedded CSS, vanilla JavaScript, fetch/REST for operations and WebSocket events for live logs and state. No separate frontend server, Svelte, TypeScript compilation, Vite, Bun, npm install, package lockfiles or frontend Docker build stage. Prefer a responsive, compact and accessible interface with explicit action states and error handling. Render untrusted data (logs, repository fields, commands, labels) as text; avoid injecting HTML. Keep authentication and authorization checks on the server.
 
-Navigation: Applications, Servers, Templates, Settings. Settings includes General, Credentials, Networking & Proxy, and Security (single administrator password change). No user-management, team, separate cron or metrics sections. The new-application form offers HTTP or Worker, server selection and source (Docker image, Git repository or Compose); show only relevant source and process settings. The Add Worker action inside an existing application defaults to its release image and inherited environment; expose command, mode, replicas for continuous workers, schedule/time zone/overlap policy for scheduled workers, execution timeout where appropriate, and resource/env overrides. Workers never require a domain or published HTTP port. Application detail: Overview, Processes, Deployments, Environment, Domains, Logs, Settings. The Processes tab provides HTTP/Worker selection, editable commands, shared defaults and overrides, port and health settings for HTTP, mode-specific worker controls, resource limits and an add-process action. Display assigned port, reachable upstream, domain, desired/running/healthy replica counts and proxy mode. Provide deployment, scale, start, stop and worker trigger controls. Show execution history/logs under workers, not a new top-level feature. Retain the existing browser terminal capability if it can be safely supported in the single-file interface; evaluate the appropriate terminal implementation without reintroducing the npm build chain. Keep WebSocket log and terminal access authenticated.
+Navigation: Applications, Servers, Templates, Reports, Settings. Settings includes General, Credentials, Networking & Proxy, and Security (single administrator password change). No user-management, team, separate cron or infrastructure-metrics sections. Reports is dedicated to application traffic and worker execution/runtime analytics, with a retention configuration under Settings. The new-application form offers HTTP or Worker, server selection and source (Docker image, Git repository or Compose); show only relevant source and process settings. The Add Worker action inside an existing application defaults to its release image and inherited environment; expose command, mode, replicas for continuous workers, schedule/time zone/overlap policy for scheduled workers, execution timeout where appropriate, and resource/env overrides. Workers never require a domain or published HTTP port. Application detail: Overview, Processes, Deployments, Environment, Domains, Logs, Settings. The Processes tab provides HTTP/Worker selection, editable commands, shared defaults and overrides, port and health settings for HTTP, mode-specific worker controls, resource limits and an add-process action. Display assigned port, reachable upstream, domain, desired/running/healthy replica counts and proxy mode. Provide deployment, scale, start, stop and worker trigger controls. Show individual execution history/logs under workers and cross-application execution analytics in Reports. Retain the existing browser terminal capability if it can be safely supported in the single-file interface; evaluate the appropriate terminal implementation without reintroducing the npm build chain. Keep WebSocket log and terminal access authenticated.
+
+### 8.1. Reports: HTTP traffic and worker activity
+
+AppRun should capture and persist useful application-level operational analytics, not general host/container CPU, RAM or network monitoring. Reports is a top-level section in the single-file HTML UI. It uses the existing Rust API and SQLite database without an external analytics service, metrics database or separate collector.
+
+**HTTP traffic and access logs**
+
+- Instrument the integrated HTTP gateway once per incoming request, associating traffic with the stable application/process ID, server and matched domain when available; count retries separately from incoming requests. Exclude internal readiness probes and management traffic from site rankings by default. Record the time, HTTP method, response status or gateway error, request duration, and optionally request/response bytes when measurable. Include a request ID for diagnostic correlation. Treat WebSocket upgrades as HTTP handshakes and streamed requests as completed/aborted on termination; document how long-lived connections affect duration.
+- Keep structured, bounded access logs for recent troubleshooting, with search/filter by application, HTTP process, domain, time, status and method. Do not store bodies, cookies, authorization headers, query strings or raw client IP by default. Optional path logging must be explicitly enabled and redact sensitive values; exclude high-cardinality URLs from aggregate dimensions. Do not conflate true unique visitors with request counts.
+- Capture traffic in external, managed Caddy and direct-port modes whenever requests traverse the AppRun gateway. Do not count traffic that bypasses it; external-proxy rejected requests and cache hits served before the gateway are not observable. Show source/coverage and distinguish zero traffic from unavailable data. Do not require proxy-specific logs or credentials as a prerequisite.
+- Report request counts and requests per second/minute, successful and failed requests (status classes and gateway failures), error rate, response latency (average and p95 where supported by bounded histograms), and transferred bytes where available. Rank the busiest applications/domain mappings by requests for the selected period ("hot sites"), not resource utilization. Aggregate across all replicas without double-counting.
+
+**Worker activity and runtime**
+
+- Share the durable worker execution history with reporting. For scheduled and on-demand executions, persist execution ID, worker/process and application IDs, server, trigger type, scheduled/start/finish timestamps, elapsed runtime, status and exit code when available. Include skipped, failed, timed-out and cancelled executions with explicit outcomes. Record scheduling delay separately from execution duration.
+- For continuous workers, capture per-replica start/stop/restart timestamps, current uptime, completed running intervals, restart counts and observed running time; aggregate replica runtime separately from elapsed wall-clock time. Do not claim to know the number or duration of internal queue jobs unless the application explicitly supplies that information; worker runtime is container/process runtime.
+- Show total executions, success/failure counts and rate, runtime totals and average/p95 where supported, busiest workers by execution count and runtime, runtime trends, and recent executions. Keep individual execution logs accessible from the worker details. Reconcile interrupted intervals on restart and avoid duplicate execution records.
+
+**Reports UI**
+
+- Overview: date range (last hour, 24 hours, 7 days, 30 days, custom), server/application filters, request total, error rate, activity and busiest applications.
+- HTTP Traffic: multi-series time chart of request volume by HTTP application (top series plus Others), selectable by domain/process; top-sites table with request totals, error rate and latency; status/latency trends; recent access logs.
+- Workers: chart of execution counts, runtime and outcomes over time; rankings by total runtime/executions; continuous-worker uptime/restarts and recent scheduled/on-demand runs.
+- Keep charts responsive, accessible and embedded in the same dynamic HTML using lightweight native SVG/Canvas or similarly small bundled code. No required third-party CDN. Provide meaningful empty states, human-readable times, correct unit labels, and click-through filters to application or worker details. Show data freshness and report any dropped samples or unavailable server data.
+
+**Persistence and overhead**
+
+- Store raw HTTP access log records for a short configurable period; persist compact per-minute/per-hour aggregated counters, byte counts, duration sums and bounded latency histograms keyed by application/process/server/domain (as applicable) and time bucket. Do not average percentile values across buckets; merge histogram counts. Store UTC timestamps, display in the selected time zone.
+- Reuse worker execution rows and keep continuous-replica runtime intervals plus rollups as needed. Use stable IDs and preserve useful historical labels when an application is renamed/deleted, subject to retention.
+- Use bounded, non-blocking buffers and batch database writes/rollups so traffic does not require a synchronous SQLite write per request. Use transactions, indexes, bounded report queries and incremental retention cleanup. If the buffer fills, prioritize serving HTTP traffic and report dropped samples; do not silently present incomplete counts as exact. Flush on graceful shutdown and document possible recent data loss on abrupt failure. For remote servers collect only from observable gateway/worker events, with idempotent writes, consistent IDs and visible coverage.
+- Retention is configurable, with proposed starting defaults of 7 days for raw HTTP access logs, 30 days for detailed/minute-level observations, and 365 days for compact hourly/daily aggregates. Keep the existing worker execution-log retention policy compatible, and retain only necessary historical data. Prune/compact incrementally, provide storage usage/retention settings, and allow retention caps without changing deployment behavior.
+- Require the single administrator session for reports and access logs. Do not expose traffic records through the external route-discovery API. Permit metrics collection to be disabled through Settings if desired; retain worker operational status and deployment health independent of reporting.
 
 ## 9. Proposed Rust workspace
 
@@ -255,7 +288,7 @@ Keep the single executable distribution. Separate internal crates only where the
 
 ## 10. Persistence and API
 
-Expected SQLite entities: applications, process definitions, versioned releases/deployments, replica instances, port reservations/listeners, domains/routes, worker execution history/schedules, encrypted environment variables and settings, servers, a single administrator password-hash/configuration record, sessions (if server-managed), and encrypted reusable credentials. Preserve existing IDs and configuration where possible. Migrations must be versioned and safe; add new schema, migrate existing apps into a default process and reconcile existing ephemeral port mappings without accidentally exposing applications or losing data. Avoid destructively deleting legacy metrics tables until migration/retention policy is explicit. Enable appropriate SQLite constraints and transactions.
+Expected SQLite entities: applications, process definitions, versioned releases/deployments, replica instances, port reservations/listeners, domains/routes, worker execution history/schedules, HTTP access logs and time-bucketed HTTP traffic aggregates, worker runtime intervals and optional report aggregates, encrypted environment variables and settings, servers, a single administrator password-hash/configuration record, sessions (if server-managed), and encrypted reusable credentials. Preserve existing IDs and configuration where possible. Migrations must be versioned and safe; add new schema, migrate existing apps into a default process and reconcile existing ephemeral port mappings without accidentally exposing applications or losing data. Avoid destructively deleting legacy metrics tables until migration/retention policy is explicit. Enable appropriate SQLite constraints and transactions.
 
 Illustrative API surface (exact route names may evolve; preserve backward compatibility where practical):
 
@@ -275,9 +308,12 @@ Illustrative API surface (exact route names may evolve; preserve backward compat
 | GET /api/v1/routes | Authenticated route discovery |
 | GET /api/v1/ports | Port reservations |
 | GET /api/v1/health | AppRun health |
+| GET /api/v1/reports/http | Time-bucketed HTTP traffic and busy-site rankings |
+| GET /api/v1/reports/workers | Worker activity, runtimes and outcome aggregates |
+| GET /api/v1/reports/access-logs | Filtered, paginated HTTP access logs |
 | WS /api/v1/ws | Deployment/run events and live logs |
 
-All changes require appropriate authorization. Use asynchronous execution/job IDs for long-running tasks and make lifecycle operations idempotent where possible. Keep sufficient logs for debugging, but historical container CPU/RAM/network monitoring and statistics collection are out of scope.
+All changes require appropriate authorization. Use asynchronous execution/job IDs for long-running tasks and make lifecycle operations idempotent where possible. Keep sufficient logs for debugging and persist the HTTP traffic and worker runtime reports described in section 8.1. Historical host/container CPU/RAM/network monitoring and general-purpose statistics collection remain out of scope. Report queries support bounded time ranges, bucket intervals, application/server/process/domain filters as applicable, pagination for logs, and authenticated read access.
 
 ## 11. Configuration and distribution
 
@@ -349,7 +385,10 @@ The current repository already includes independent build fixes: the Bun lockfil
 | Authenticated domain-to-upstream discovery | Add |
 | Single embedded dynamic HTML UI | Add |
 | SvelteKit, frontend build tooling, frontend package dependencies | Remove after UI is replaced |
-| Historical resource metrics and continuous CPU/RAM/network collection | Remove |
+| Historical host/container resource metrics and continuous CPU/RAM/network collection | Remove |
+| Persisted HTTP access logs, traffic analytics and busiest-site rankings | Add |
+| Persisted worker execution times, outcomes, continuous uptime and restart reporting | Add |
+| Reports page, time-series charts and configurable retention | Add |
 | Application health checks and disk-space safety warning | Retain |
 | Autoscaling, scale-to-zero, Kubernetes, Swarm, separate queue, metrics DB | Out of scope |
 
@@ -361,8 +400,8 @@ Resource limits are configuration, not monitoring; retain them. The existing 60-
 2. Add application/process/release/replica models, migration and process API. Preserve existing single-process app behavior.
 3. Implement persistent port allocation, private networking, integrated gateway and route discovery; decouple mandatory Caddy initialization and route writes.
 4. Support HTTP manual replica scaling, readiness, rolling replacement, rollback and reconciliation after restart.
-5. Implement workers with continuous desired replicas, scheduled runs and on-demand execution, graceful shutdown, concurrency limits and logs.
-6. Finish optional managed proxy integration, templates/Compose and remote-server compatibility checks. Remove historical resource monitoring and its UI without breaking health/deployment/execution status.
+5. Implement workers with continuous desired replicas, scheduled runs and on-demand execution, graceful shutdown, concurrency limits and logs. Instrument HTTP gateway traffic from phase 3 and worker execution events here; add SQLite access-log storage, runtime events and rollups, retention, authenticated reporting APIs and the Reports UI.
+6. Finish optional managed proxy integration, templates/Compose and remote-server compatibility checks. Remove historical infrastructure resource monitoring and its UI without breaking health/deployment/execution status or the new HTTP/worker reporting.
 7. Optimize release binary and Docker build, validate migration, documentation, security and operation on one Docker server; measure runtime resource usage and build performance before making quantitative claims.
 
 ## 14. Acceptance criteria
@@ -378,7 +417,10 @@ Resource limits are configuration, not monitoring; retain them. The existing 60-
 - Preserve Git auth, template/Compose workflows, remote-server management, encrypted env storage, auth, health checks and live logs. Validate remote features separately if cross-host gateway support is staged.
 - Deploy a private GitHub repository using a saved PAT or SSH deploy key, and a private image using registry credentials. Validate branch/tag selection, Dockerfile/build context, authenticated webhooks and credential rotation; credentials must not appear in logs, images or API responses.
 - First-run administrator password setup, password-only login, logout, password change and CLI recovery work; verify password hashing, login throttling, secure sessions, server-side API protection and that additional user accounts cannot be created.
-- Metrics collection/history is disabled/removed without losing required health, desired/observed replica or execution status; no new background metrics service.
+- General infrastructure metrics collection/history is disabled/removed without losing required health, desired/observed replica or execution status; no new background metrics service.
+- Generate HTTP traffic through multiple replicas and domains; verify counts, top-site rankings, status/latency trends, route attribution and bounded access-log queries; confirm correct behavior for failed upstreams, retries, long-lived connections and unobserved traffic. Reports survive AppRun restart.
+- Verify continuous-worker runtime and restarts, scheduled and on-demand execution duration/outcomes, timeout and failure reporting without claiming internal job-level instrumentation. Confirm correct aggregation and deduplication after restart.
+- Test SQLite batch writes, retention/limits, report filters, privacy/redaction, administrator-only access, and reporting load with representative traffic; deployment and gateway responsiveness must remain acceptable under load.
 - No unrelated Docker containers/images/routes are modified or pruned. Test resource limits, permission checks, private networking, UI input sanitization and restart reconciliation.
 
 This handoff is the current architectural decision record. Keep the project focused: build, deploy, scale, route and execute applications; everything else is optional or outside the scope.
