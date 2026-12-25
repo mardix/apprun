@@ -11,7 +11,8 @@ Build, deploy, scale and run web applications and background workers on privatel
 - Simple installation via one Docker image and Docker Compose; optionally run as a standalone Rust binary.
 - One Rust binary, one embedded HTML file, one persistent SQLite database.
 - Build once, run multiple processes from the same image.
-- Git-driven deployment, webhooks, environment variables, templates and deployment logs.
+- Git-driven deployment, including private GitHub repositories, webhooks, environment variables, templates and deployment logs.
+- One instance-wide administrator login with one password; no multi-user accounts, teams, roles or tenancy.
 - Two process types only: HTTP and Worker.
 - Manual replica scaling and health-aware routing; no Kubernetes, Docker Swarm, Redis, autoscaling or scale-to-zero required.
 - No separate metrics, scheduler, load-balancer or frontend service.
@@ -49,9 +50,23 @@ External proxy manager -> authenticated AppRun route discovery API
 
 Use Rust/Axum for the server, Tokio for asynchronous work, SQLite/SQLx for durable state, the Docker Engine API (Bollard), and Git support (currently Git2). Preserve JWT authentication, Argon2 password hashing, encrypted secrets, request authorization, and authenticated deployment webhooks. Use WebSockets for live logs and deployment events. Minimize new dependencies and use established HTTP/proxy libraries rather than handwritten protocol parsing.
 
+### 2.1. Single-administrator authentication
+
+AppRun is a single-user, single-administrator system. Configure the one administrator password during initial setup; the login screen requires only that password (the administrator identity is fixed). Store only an Argon2id password hash, never plaintext. Allow changing the password under Settings → Security, requiring the current password, and provide a privileged administrative CLI reset command for recovery. No default or hard-coded password. Rate-limit failed login attempts, use secure HttpOnly SameSite session cookies over HTTPS, expire/revoke sessions, and enforce authentication server-side for the API, UI, live logs and terminal. Retain existing JWT internals if appropriate, but do not require multi-user account management.
+
+No signup, additional accounts, invitations, roles/permissions management, teams, organizations, multi-tenancy, OAuth or SSO. The single administrator manages all applications, workers, templates, credentials and servers. Preserve narrowly scoped machine credentials for route discovery and authenticated Git webhooks; these are service credentials, not extra user logins. Safely migrate legacy authentication data to the single administrator without silently selecting an account or exposing an unauthenticated setup after initialization.
+
 ## 3. Applications, releases and process definitions
 
 An application is a source/build and configuration boundary: Git URL, branch, build strategy, build context, Dockerfile path, image or template/Compose configuration, environment variables and target server. Keep Dockerfile builds, Git deployments, Compose support, the template system, and multi-server management. Templates may supply reusable process defaults; the template marketplace remains optional. Do not assume an arbitrary Compose stack can use the HTTP replica machinery unchanged.
+
+### 3.1. Deployment sources and credentials
+
+Support public and private GitHub repositories as first-class deployment sources. Public Git repositories need no credentials; private repositories support a GitHub personal access token (prefer fine-grained read-only repository access) over HTTPS or an SSH deploy key. Preserve existing Git SSH functionality. Support public and private Docker images (the latter with registry credentials), and Docker Compose from direct configuration or a Git repository.
+
+For Git-based application creation/editing, show repository URL, optional saved Git credential, branch or tag, build context directory, Dockerfile path, and optional authenticated push-webhook deployment. Fetch/clone and build private repositories using the selected credential, with SSH host-key verification and TLS verification. Do not embed credentials in stored repository URLs, build arguments, release images, logs or API responses. Credentials are reusable across applications, encrypted at rest, and managed through Settings → Credentials; support Git tokens, deploy keys and registry credentials. Mask secrets after entry, and allow replacement or revocation without displaying secret values.
+
+### 3.2. Process definitions and shared releases
 
 An application can define multiple processes that share a built immutable release image. An application with only one HTTP process or only one worker is also valid. Build once per release, then run the appropriate startup command for each process. Inherit application-level environment variables and allow process overrides. Commands should support a predictable Docker entrypoint/Cmd override, preferably an argument array; shell execution should be explicit. Resolve defaults from the image when no override is configured. Give each process resource limits, restart behavior, health configuration and desired state appropriate to its type.
 
@@ -207,7 +222,7 @@ frontend/
 
 Embed the HTML into the Rust binary and serve it from the API server. Use semantic HTML, embedded CSS, vanilla JavaScript, fetch/REST for operations and WebSocket events for live logs and state. No separate frontend server, Svelte, TypeScript compilation, Vite, Bun, npm install, package lockfiles or frontend Docker build stage. Prefer a responsive, compact and accessible interface with explicit action states and error handling. Render untrusted data (logs, repository fields, commands, labels) as text; avoid injecting HTML. Keep authentication and authorization checks on the server.
 
-Navigation: Applications, Servers, Templates, Settings. No separate cron or metrics sections. Application detail: Overview, Processes, Deployments, Environment, Domains, Logs, Settings. The Processes tab provides HTTP/Worker selection, editable commands, shared defaults and overrides, port and health settings for HTTP, mode-specific worker controls, resource limits and an add-process action. Display assigned port, reachable upstream, domain, desired/running/healthy replica counts and proxy mode. Provide deployment, scale, start, stop and worker trigger controls. Show execution history/logs under workers, not a new top-level feature. Retain the existing browser terminal capability if it can be safely supported in the single-file interface; evaluate the appropriate terminal implementation without reintroducing the npm build chain. Keep WebSocket log and terminal access authenticated.
+Navigation: Applications, Servers, Templates, Settings. Settings includes General, Credentials, Networking & Proxy, and Security (single administrator password change). No user-management, team, separate cron or metrics sections. The new-application form offers HTTP or Worker, server selection and source (Docker image, Git repository or Compose); show only relevant source and process settings. The Add Worker action inside an existing application defaults to its release image and inherited environment; expose command, mode, replicas for continuous workers, schedule/time zone/overlap policy for scheduled workers, execution timeout where appropriate, and resource/env overrides. Workers never require a domain or published HTTP port. Application detail: Overview, Processes, Deployments, Environment, Domains, Logs, Settings. The Processes tab provides HTTP/Worker selection, editable commands, shared defaults and overrides, port and health settings for HTTP, mode-specific worker controls, resource limits and an add-process action. Display assigned port, reachable upstream, domain, desired/running/healthy replica counts and proxy mode. Provide deployment, scale, start, stop and worker trigger controls. Show execution history/logs under workers, not a new top-level feature. Retain the existing browser terminal capability if it can be safely supported in the single-file interface; evaluate the appropriate terminal implementation without reintroducing the npm build chain. Keep WebSocket log and terminal access authenticated.
 
 ## 9. Proposed Rust workspace
 
@@ -240,7 +255,7 @@ Keep the single executable distribution. Separate internal crates only where the
 
 ## 10. Persistence and API
 
-Expected SQLite entities: applications, process definitions, versioned releases/deployments, replica instances, port reservations/listeners, domains/routes, worker execution history/schedules, encrypted environment variables and settings, servers, users and credentials. Preserve existing IDs and configuration where possible. Migrations must be versioned and safe; add new schema, migrate existing apps into a default process and reconcile existing ephemeral port mappings without accidentally exposing applications or losing data. Avoid destructively deleting legacy metrics tables until migration/retention policy is explicit. Enable appropriate SQLite constraints and transactions.
+Expected SQLite entities: applications, process definitions, versioned releases/deployments, replica instances, port reservations/listeners, domains/routes, worker execution history/schedules, encrypted environment variables and settings, servers, a single administrator password-hash/configuration record, sessions (if server-managed), and encrypted reusable credentials. Preserve existing IDs and configuration where possible. Migrations must be versioned and safe; add new schema, migrate existing apps into a default process and reconcile existing ephemeral port mappings without accidentally exposing applications or losing data. Avoid destructively deleting legacy metrics tables until migration/retention policy is explicit. Enable appropriate SQLite constraints and transactions.
 
 Illustrative API surface (exact route names may evolve; preserve backward compatibility where practical):
 
@@ -318,7 +333,9 @@ The current repository already includes independent build fixes: the Bun lockfil
 |---|---|
 | Product working name | AppRun |
 | Rust, SQLite, Docker Engine, Git | Keep |
-| Authentication, encrypted secrets, private deploy keys, webhooks | Keep |
+| Authentication, encrypted secrets, private deploy keys, webhooks | Keep; simplify to one administrator password |
+| Private GitHub repositories with PAT or SSH deploy key; private registries | Support; reusable encrypted credentials |
+| Multiple users, teams, roles, invitations, multi-tenancy, OAuth/SSO | Out of scope |
 | Dockerfile builds, Compose deployments, template system | Keep |
 | Local and multi-server management | Keep |
 | Application health checks, logs, browser terminal | Keep |
@@ -359,6 +376,8 @@ Resource limits are configuration, not monitoring; retain them. The existing 60-
 - Multiple HTTP and worker processes can share a release image while respecting process-specific commands, env overrides and limits.
 - External/none proxy mode does not invoke Caddy or modify proxy files. The authenticated route API accurately publishes domain/upstream mappings and revisions, excludes secrets and removes deleted mappings. An independent reverse proxy can consume it.
 - Preserve Git auth, template/Compose workflows, remote-server management, encrypted env storage, auth, health checks and live logs. Validate remote features separately if cross-host gateway support is staged.
+- Deploy a private GitHub repository using a saved PAT or SSH deploy key, and a private image using registry credentials. Validate branch/tag selection, Dockerfile/build context, authenticated webhooks and credential rotation; credentials must not appear in logs, images or API responses.
+- First-run administrator password setup, password-only login, logout, password change and CLI recovery work; verify password hashing, login throttling, secure sessions, server-side API protection and that additional user accounts cannot be created.
 - Metrics collection/history is disabled/removed without losing required health, desired/observed replica or execution status; no new background metrics service.
 - No unrelated Docker containers/images/routes are modified or pruned. Test resource limits, permission checks, private networking, UI input sanitization and restart reconciliation.
 
