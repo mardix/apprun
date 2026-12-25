@@ -13,10 +13,10 @@ RUN bun run build
 # ─────────────────────────────────────────────
 # Stage 2: cargo-chef planner
 # ─────────────────────────────────────────────
-FROM rust:1.88-alpine AS chef
+FROM rust:1.91.1-alpine AS chef
 
 RUN apk add --no-cache sqlite sqlite-dev pkgconfig openssl-dev musl-dev
-RUN --network=host cargo install cargo-chef --locked
+RUN --network=host cargo install cargo-chef --version 0.1.79 --locked
 
 WORKDIR /app
 
